@@ -216,13 +216,26 @@ const peggyPrecompilePlugin = {
 
                 const source = fs.readFileSync(args.path, 'utf8');
 
-                // \u63d0\u53d6\u6587\u6cd5\u5b57\u7b26\u4e32
+                // 非 peggy 文法文件（如纯 JS 重写的 trojan-uri.js）直接交给 esbuild 原样处理
+                if (!source.includes('peggy.generate(')) {
+                    return null;
+                }
+
+                // 提取文法字符串
                 const grammarMatch = source.match(
                     /const grammars\s*=\s*String\.raw`([\s\S]*?)`;/,
                 );
                 if (!grammarMatch) {
                     console.warn(
                         `[peggy-precompile] Could not find grammar in ${args.path}`,
+                    );
+                    return null;
+                }
+
+                const generateCallPattern = /peggy\.generate\(\s*grammars\s*\)/;
+                if (!generateCallPattern.test(source)) {
+                    console.warn(
+                        `[peggy-precompile] Could not find peggy.generate(grammars) in ${args.path}`,
                     );
                     return null;
                 }
@@ -237,21 +250,22 @@ const peggyPrecompilePlugin = {
                         format: 'commonjs',
                     });
 
-                    // 构建替代模块
-                    const contents = `
-let parser;
-export default function getParser() {
-    if (!parser) {
-        parser = (function() {
+                    // 原地替换：保留原文件的导入、辅助函数、命名导出与 getParser() 参数封装
+                    const precompiledExpr = `(function() {
             var module = { exports: {} };
             var exports = module.exports;
             ${parserSource}
             return module.exports;
-        })();
-    }
-    return parser;
-}
-`;
+        })()`;
+
+                    const contents = source
+                        .replace(
+                            /^import\s+peggy\s+from\s+['"]peggy['"];?\r?\n?/m,
+                            '',
+                        )
+                        .replace(grammarMatch[0], '')
+                        .replace(generateCallPattern, () => precompiledExpr);
+
                     console.log(
                         `[peggy-precompile] Pre-compiled: ${path.basename(args.path)}`,
                     );
